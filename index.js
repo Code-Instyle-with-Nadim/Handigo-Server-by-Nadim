@@ -32,6 +32,47 @@ app.get( "/" , (req,res)=>{
   res.send("This is Handigo Server ")
 })
 
+app.get("/service", async (req, res) => {
+  const result = await Service.find().toArray();
+  res.send(result);
+});
+
+
+app.get("/service/:email", async (req, res) => {
+  const email = req.params.email;
+
+  const result = await Service
+    .find({email:email})
+    .toArray();
+
+  res.send(result);
+});
+
+app.patch("/service/:id", async (req, res) => {
+  const id = req.params.id;
+  const updatedData = req.body;
+
+  const result = await Service.updateOne(
+    { _id: new ObjectId(id) },
+    {
+      $set: updatedData,
+    }
+  );
+
+  res.send(result);
+});
+
+app.delete("/service/:id", async (req, res) => {
+  const id = req.params.id;
+
+  const result = await Service.deleteOne({
+    _id: new ObjectId(id),
+  });
+
+  res.send(result);
+});
+
+
 
 
 app.post("/service", async (req, res) => {
