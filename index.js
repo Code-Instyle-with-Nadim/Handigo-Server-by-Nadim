@@ -41,6 +41,18 @@ app.get("/service", async (req, res) => {
     if(req.query.category){
       query.category = req.query.category;
     }
+    if(req.query.serviceMode){
+      query.serviceMode = req.query.serviceMode
+    }
+    if (req.query.search) {
+  query.$or = [
+    { title: { $regex: req.query.search, $options: "i" } },
+    { category: { $regex: req.query.search, $options: "i" } },
+    { description: { $regex: req.query.search, $options: "i" } },
+    { serviceArea: { $regex: req.query.search, $options: "i" } },
+    { technicianName: { $regex: req.query.search, $options: "i" } },
+  ];
+}
   }
 
   const result = await Service.find(query).toArray();
