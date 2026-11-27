@@ -33,7 +33,17 @@ app.get( "/" , (req,res)=>{
 })
 
 app.get("/service", async (req, res) => {
-  const result = await Service.find().toArray();
+
+  const query = {};
+  console.log("Query", req.query);
+
+  if(req.query){
+    if(req.query.category){
+      query.category = req.query.category;
+    }
+  }
+
+  const result = await Service.find(query).toArray();
   res.send(result);
 });
 
