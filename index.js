@@ -25,12 +25,17 @@ const HandigoConnect = await connectToMongoDB();
     const database = HandigoConnect.db("Handigo");
     const users = database.collection("users");
     const Service = database.collection("services");
+    const Bookings = database.collection("bookings");
 
     
 
 app.get( "/" , (req,res)=>{
   res.send("This is Handigo Server ")
 })
+
+
+
+
 
 app.get("/service", async (req, res) => {
 
@@ -131,6 +136,33 @@ app.post("/service", async (req, res) => {
     });
   }
 });
+
+// Bookings Releted Apis 
+
+
+app.post("/bookings" , async(req,res)=>{
+  try{
+
+    const BookingsData = req.body;
+    const result = await Bookings.insertOne(BookingsData)
+       res.status(201).send({
+      success: true,
+      message: "Service added successfully",
+      result,
+    });
+
+    console.log(result);
+
+
+  } catch (error) {
+    console.error(error);
+
+    res.status(500).send({
+      success: false,
+      message: "Failed to add Service",
+    });
+  }
+})
 
 
 if (!process.env.VERCEL) {
