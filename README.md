@@ -27,9 +27,12 @@ does not need to change.
 │   ├── routes/
 │   │   ├── index.js
 │   │   ├── health.routes.js
-│   │   ├── service.routes.js
-│   │   ├── booking.routes.js
-│   │   └── payment.routes.js
+│   │   ├── booking/
+│   │   │   └── booking.routes.js
+│   │   ├── payment/
+│   │   │   └── payment.routes.js
+│   │   └── service/
+│   │       └── service.routes.js
 │   └── utils/
 │       ├── ApiError.js
 │       ├── asyncHandler.js

@@ -1,6 +1,6 @@
 import { Router } from "express";
 
-import { verifyCheckoutSession } from "../controllers/payment.controller.js";
+import { verifyCheckoutSession } from "../../controllers/payment.controller.js";
 
 const router = Router();
 
