@@ -1,17 +1,23 @@
 {
   "name": "handigo-server-by-nadim",
   "version": "1.0.0",
-  "description": "",
+  "description": "HandiGo backend API for services, bookings and Stripe payment verification.",
   "author": "code instyle with nadim",
   "type": "module",
   "main": "index.js",
   "scripts": {
+    "start": "node index.js",
+    "dev": "node --watch index.js",
     "test": "echo \"Error: no test specified\" && exit 1"
+  },
+  "engines": {
+    "node": ">=20"
   },
   "dependencies": {
     "cors": "^2.8.6",
     "dotenv": "^18.0.10",
     "express": "^5.3.0",
-    "mongodb": "^7.9.0"
+    "mongodb": "^7.9.0",
+    "stripe": "^23.2.0"
   }
 }
