@@ -1,8 +1,13 @@
 import { getCollection } from "../config/db.js";
 import { ApiError } from "../utils/ApiError.js";
 import { asyncHandler } from "../utils/asyncHandler.js";
-import { parseObjectId } from "../utils/objectId.js";
-import { buildExactRegex, buildSearchRegex } from "../utils/query.js";
+import { buildIdFilter, readRouteId } from "../utils/objectId.js";
+import {
+  buildEmailFieldClauses,
+  buildIdFieldClauses,
+  buildOwnershipFilter,
+  buildSearchRegex,
+} from "../utils/query.js";
 import {
   isPlainObject,
   normalizeEmail,
@@ -13,10 +18,33 @@ import {
 
 const SERVICES_COLLECTION = "services";
 const SERVICE_MODES = ["Home Visit", "Shop Drop-off"];
+const SERVICE_MODE_VARIANTS = {
+  "Home Visit": ["Home Visit", "home-visit"],
+  "Shop Drop-off": ["Shop Drop-off", "shop-drop-off"],
+};
 const APPROVAL_STATUSES = ["pending", "approved", "rejected"];
+const TECHNICIAN_EMAIL_FIELDS = ["technicianEmail", "TechnicianEmail", "email"];
 
 function getServicesCollection() {
   return getCollection(SERVICES_COLLECTION);
+}
+
+/**
+ * Accept both display labels ("Shop Drop-off") and kebab-case values
+ * ("shop-drop-off"), returning the canonical display label stored in MongoDB.
+ */
+function normalizeServiceMode(value) {
+  const raw = readString(value).toLowerCase().replace(/[\s_]+/g, "-");
+
+  if (raw === "home-visit") {
+    return "Home Visit";
+  }
+
+  if (raw === "shop-drop-off") {
+    return "Shop Drop-off";
+  }
+
+  return null;
 }
 
 /**
@@ -24,13 +52,32 @@ function getServicesCollection() {
  * use the canonical `technicianEmail` field. Match all three.
  */
 function technicianEmailConditions(email) {
-  const regex = buildExactRegex(email);
+  return buildEmailFieldClauses(TECHNICIAN_EMAIL_FIELDS, email);
+}
 
-  return [
-    { technicianEmail: regex },
-    { TechnicianEmail: regex },
-    { email: regex },
-  ];
+function technicianOwnershipFilter({ ownerId, ownerEmail }) {
+  return buildOwnershipFilter({
+    idField: "technicianId",
+    id: ownerId,
+    emailFields: TECHNICIAN_EMAIL_FIELDS,
+    email: ownerEmail,
+  });
+}
+
+function resolveSortOption(sort) {
+  if (sort === "oldest") {
+    return { createdAt: 1, _id: 1 };
+  }
+
+  if (sort === "price-low") {
+    return { basePrice: 1, _id: 1 };
+  }
+
+  if (sort === "price-high") {
+    return { basePrice: -1, _id: -1 };
+  }
+
+  return { createdAt: -1, _id: -1 };
 }
 
 function buildServiceFilter(query) {
@@ -45,13 +92,31 @@ function buildServiceFilter(query) {
   const serviceMode = readString(query.serviceMode);
 
   if (serviceMode) {
-    conditions.push({ serviceMode });
+    const canonicalMode = normalizeServiceMode(serviceMode);
+
+    conditions.push({
+      serviceMode: canonicalMode
+        ? { $in: SERVICE_MODE_VARIANTS[canonicalMode] }
+        : serviceMode,
+    });
   }
 
   const technicianEmail = normalizeEmail(query.technicianEmail);
 
   if (technicianEmail) {
-    conditions.push({ $or: technicianEmailConditions(technicianEmail) });
+    conditions.push({
+      $or: technicianEmailConditions(technicianEmail),
+    });
+  }
+
+  const technicianId = readString(query.technicianId);
+
+  if (technicianId) {
+    const clauses = buildIdFieldClauses("technicianId", technicianId);
+
+    if (clauses.length > 0) {
+      conditions.push(clauses[0]);
+    }
   }
 
   const approvalStatus = readString(query.approvalStatus).toLowerCase();
@@ -90,7 +155,7 @@ export const getServices = asyncHandler(async (req, res) => {
 
   const services = await collection
     .find(buildServiceFilter(req.query))
-    .sort({ createdAt: -1, _id: -1 })
+    .sort(resolveSortOption(readString(req.query.sort)))
     .toArray();
 
   res.json(services);
@@ -111,6 +176,28 @@ export const getServicesByTechnician = asyncHandler(async (req, res) => {
     .toArray();
 
   res.json(services);
+});
+
+export const getPublicService = asyncHandler(async (req, res) => {
+  const id = readRouteId(req.params.id, "service id");
+  const collection = await getServicesCollection();
+
+  const service = await collection.findOne({
+    $and: [
+      buildIdFilter(id),
+      { approvalStatus: "approved", isAvailable: { $ne: false } },
+    ],
+  });
+
+  if (!service) {
+    throw new ApiError(404, "Service not found.");
+  }
+
+  res.json({
+    success: true,
+    message: "Service fetched successfully.",
+    data: service,
+  });
 });
 
 export const createService = asyncHandler(async (req, res) => {
@@ -163,7 +250,7 @@ export const createService = asyncHandler(async (req, res) => {
         body.hostName
     ) || "Technician";
 
-  const serviceMode = readString(body.serviceMode);
+  const serviceMode = normalizeServiceMode(body.serviceMode) || "Home Visit";
   const now = new Date();
 
   const service = {
@@ -173,9 +260,7 @@ export const createService = asyncHandler(async (req, res) => {
     image: readString(body.image),
     basePrice,
     estimatedDuration: readString(body.estimatedDuration || body.duration),
-    serviceMode: SERVICE_MODES.includes(serviceMode)
-      ? serviceMode
-      : "Home Visit",
+    serviceMode,
     serviceArea: readString(body.serviceArea),
     technicianId: readString(body.technicianId),
     technicianName,
@@ -200,16 +285,22 @@ export const createService = asyncHandler(async (req, res) => {
 });
 
 export const updateService = asyncHandler(async (req, res) => {
-  const id = parseObjectId(req.params.id, "service id");
+  const rawId = readRouteId(req.params.id, "service id");
   const body = req.body;
 
   if (!isPlainObject(body)) {
     throw new ApiError(400, "Invalid service details.");
   }
 
+  const ownerFilter = technicianOwnershipFilter({
+    ownerId: readString(req.query.ownerId),
+    ownerEmail: normalizeEmail(req.query.ownerEmail),
+  });
+
   const updates = { ...body };
 
   delete updates._id;
+  delete updates.id;
 
   if ("title" in updates) {
     updates.title = readString(updates.title);
@@ -245,10 +336,18 @@ export const updateService = asyncHandler(async (req, res) => {
     updates.basePrice = basePrice;
   }
 
-  if ("serviceMode" in updates) {
-    const serviceMode = readString(updates.serviceMode);
+  if ("duration" in updates) {
+    if (!("estimatedDuration" in updates)) {
+      updates.estimatedDuration = readString(updates.duration);
+    }
 
-    if (!SERVICE_MODES.includes(serviceMode)) {
+    delete updates.duration;
+  }
+
+  if ("serviceMode" in updates) {
+    const serviceMode = normalizeServiceMode(updates.serviceMode);
+
+    if (!serviceMode) {
       throw new ApiError(400, "Invalid service mode.");
     }
 
@@ -268,6 +367,18 @@ export const updateService = asyncHandler(async (req, res) => {
     }
 
     updates.approvalStatus = approvalStatus;
+
+    if (!("reviewedAt" in updates)) {
+      updates.reviewedAt = new Date();
+    }
+  }
+
+  if ("reviewedAt" in updates) {
+    updates.reviewedAt = toDate(updates.reviewedAt, new Date());
+  }
+
+  if ("reviewedBy" in updates) {
+    updates.reviewedBy = readString(updates.reviewedBy);
   }
 
   if ("technicianEmail" in updates) {
@@ -294,17 +405,30 @@ export const updateService = asyncHandler(async (req, res) => {
     updates.technicianName = readString(updates.technicianName);
   }
 
+  if ("technicianId" in updates) {
+    updates.technicianId = readString(updates.technicianId);
+  }
+
   if ("createdAt" in updates) {
     updates.createdAt = toDate(updates.createdAt, new Date());
   }
 
   updates.updatedAt = new Date();
 
+  const filter = ownerFilter
+    ? { $and: [buildIdFilter(rawId), ownerFilter] }
+    : buildIdFilter(rawId);
+
   const collection = await getServicesCollection();
-  const result = await collection.updateOne({ _id: id }, { $set: updates });
+  const result = await collection.updateOne(filter, { $set: updates });
 
   if (result.matchedCount === 0) {
-    throw new ApiError(404, "Service not found.");
+    throw new ApiError(
+      404,
+      ownerFilter
+        ? "That service could not be found on your account."
+        : "Service not found."
+    );
   }
 
   res.json({
@@ -315,12 +439,26 @@ export const updateService = asyncHandler(async (req, res) => {
 });
 
 export const deleteService = asyncHandler(async (req, res) => {
-  const id = parseObjectId(req.params.id, "service id");
+  const rawId = readRouteId(req.params.id, "service id");
+  const ownerFilter = technicianOwnershipFilter({
+    ownerId: readString(req.query.ownerId),
+    ownerEmail: normalizeEmail(req.query.ownerEmail),
+  });
+
+  const filter = ownerFilter
+    ? { $and: [buildIdFilter(rawId), ownerFilter] }
+    : buildIdFilter(rawId);
+
   const collection = await getServicesCollection();
-  const result = await collection.deleteOne({ _id: id });
+  const result = await collection.deleteOne(filter);
 
   if (result.deletedCount === 0) {
-    throw new ApiError(404, "Service not found.");
+    throw new ApiError(
+      404,
+      ownerFilter
+        ? "That service could not be found on your account."
+        : "Service not found."
+    );
   }
 
   res.json({
@@ -329,52 +467,61 @@ export const deleteService = asyncHandler(async (req, res) => {
     result,
   });
 });
+
 export const approvedService = asyncHandler(async (req, res) => {
-  const { q, category, mode, sort } = req.query
+  const { q, category, mode, sort } = req.query;
 
   const find = {
     approvalStatus: "approved",
+    isAvailable: { $ne: false },
+  };
+
+  const categoryValue = readString(category);
+
+  if (categoryValue) {
+    find.category = categoryValue;
   }
 
-  if (category) {
-    find.category = category
+  const modeValue = readString(mode);
+
+  if (modeValue) {
+    const canonicalMode = normalizeServiceMode(modeValue);
+
+    find.serviceMode = canonicalMode
+      ? { $in: SERVICE_MODE_VARIANTS[canonicalMode] }
+      : modeValue;
   }
 
-  if (mode) {
-    find.serviceMode = mode
-  }
+  const search = readString(q);
 
-  if (q) {
+  if (search) {
+    const regex = buildSearchRegex(search);
+
     find.$or = [
-      { title: { $regex: q, $options: "i" } },
-      { category: { $regex: q, $options: "i" } },
-      { description: { $regex: q, $options: "i" } },
-      { serviceArea: { $regex: q, $options: "i" } },
-      { technicianName: { $regex: q, $options: "i" } },
-    ]
+      { title: regex },
+      { category: regex },
+      { description: regex },
+      { serviceArea: regex },
+      { technicianName: regex },
+    ];
   }
 
-  let sortOption = {}
+  let sortOption = { createdAt: -1, _id: -1 };
 
-  if (sort === "newest") {
-    sortOption = { createdAt: -1 }
-  } else if (sort === "oldest") {
-    sortOption = { createdAt: 1 }
+  if (sort === "oldest") {
+    sortOption = { createdAt: 1, _id: 1 };
+  } else if (sort === "price-low") {
+    sortOption = { basePrice: 1, _id: 1 };
+  } else if (sort === "price-high") {
+    sortOption = { basePrice: -1, _id: -1 };
   }
-  else if (sort === "price-low") {
-  sortOption = { basePrice: 1 }
-} else if (sort === "price-high") {
-  sortOption = { basePrice: -1 }
-}
 
   const collection = await getServicesCollection();
-  const services = await collection
-    .find(find)
-    .sort(sortOption)
-    .toArray()
+  const services = await collection.find(find).sort(sortOption).toArray();
 
-res.json({ success: true, message: "Services fetched successfully", data: services })
-  
-})
-
-
+  res.json({
+    success: true,
+    message: "Services fetched successfully",
+    data: services,
+  });
+});

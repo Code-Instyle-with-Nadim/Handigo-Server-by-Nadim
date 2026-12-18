@@ -1,14 +1,20 @@
 import { Router } from "express";
 
-import { verifyCheckoutSession } from "../../controllers/payment.controller.js";
+import {
+  createBookingCheckout,
+  getPayments,
+  verifyBookingCheckout,
+  verifyCheckoutSession,
+} from "../../controllers/payment.controller.js";
 
 const router = Router();
 
-router.post("/checkout-verify", verifyCheckoutSession);
+router.get("/", getPayments);
+router.post("/checkout", createBookingCheckout);
+router.post("/verify-checkout", verifyBookingCheckout);
 
-// Backwards-compatible alias for the original misspelled endpoint.
+// Older clients call `/payments/checkout-verify` (and the original misspelling).
+router.post("/checkout-verify", verifyCheckoutSession);
 router.post("/checkout-veryfy", verifyCheckoutSession);
 
 export default router;
-
-
