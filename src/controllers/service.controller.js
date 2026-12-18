@@ -329,3 +329,52 @@ export const deleteService = asyncHandler(async (req, res) => {
     result,
   });
 });
+export const approvedService = asyncHandler(async (req, res) => {
+  const { q, category, mode, sort } = req.query
+
+  const find = {
+    approvalStatus: "approved",
+  }
+
+  if (category) {
+    find.category = category
+  }
+
+  if (mode) {
+    find.serviceMode = mode
+  }
+
+  if (q) {
+    find.$or = [
+      { title: { $regex: q, $options: "i" } },
+      { category: { $regex: q, $options: "i" } },
+      { description: { $regex: q, $options: "i" } },
+      { serviceArea: { $regex: q, $options: "i" } },
+      { technicianName: { $regex: q, $options: "i" } },
+    ]
+  }
+
+  let sortOption = {}
+
+  if (sort === "newest") {
+    sortOption = { createdAt: -1 }
+  } else if (sort === "oldest") {
+    sortOption = { createdAt: 1 }
+  }
+  else if (sort === "price-low") {
+  sortOption = { basePrice: 1 }
+} else if (sort === "price-high") {
+  sortOption = { basePrice: -1 }
+}
+
+  const collection = await getServicesCollection();
+  const services = await collection
+    .find(find)
+    .sort(sortOption)
+    .toArray()
+
+res.json({ success: true, message: "Services fetched successfully", data: services })
+  
+})
+
+
