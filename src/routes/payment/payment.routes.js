@@ -2,6 +2,7 @@ import { Router } from "express";
 
 import {
   createBookingCheckout,
+  getPaymentByCheckoutSession,
   getPayments,
 } from "../../controllers/payment.controller.js";
 import {
@@ -12,6 +13,12 @@ import {
 const router = Router();
 
 router.get("/", requireAuth, getPayments);
+router.get(
+  "/session/:sessionId",
+  requireAuth,
+  requireRole("customer"),
+  getPaymentByCheckoutSession
+);
 router.post(
   "/checkout",
   requireAuth,

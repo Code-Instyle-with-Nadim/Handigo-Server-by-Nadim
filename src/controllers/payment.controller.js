@@ -135,6 +135,46 @@ export const getPayments = asyncHandler(async (req, res) => {
 });
 
 /**
+ * Return the receipt for a Stripe Checkout Session that has already been
+ * confirmed by the webhook. Always scoped to the signed-in customer; a session
+ * belonging to another account is treated as not found.
+ */
+export const getPaymentByCheckoutSession = asyncHandler(async (req, res) => {
+  const sessionId = readString(req.params.sessionId);
+
+  if (
+    !sessionId ||
+    sessionId.length > 255 ||
+    /[\s\u0000-\u001f]/.test(sessionId)
+  ) {
+    throw new ApiError(400, "Invalid checkout session id.");
+  }
+
+  const ownerFilter = getCustomerOwnershipFilter(
+    readString(req.user.id),
+    normalizeEmail(req.user.email)
+  );
+
+  if (!ownerFilter) {
+    throw new ApiError(400, "Customer account details are required.");
+  }
+
+  const collection = await getPaymentsCollection();
+  const payment = await collection.findOne({
+    $and: [{ stripeSessionId: sessionId }, ownerFilter],
+  });
+
+  if (!payment) {
+    throw new ApiError(404, "Payment confirmation is still pending.");
+  }
+
+  res.json({
+    success: true,
+    data: payment,
+  });
+});
+
+/**
  * Start a Stripe Checkout session for a completed, unpaid booking. Ownership,
  * booking status and the payable amount are validated on the server before
  * Stripe is called.
@@ -226,7 +266,7 @@ export const createBookingCheckout = asyncHandler(async (req, res) => {
         },
       },
     ],
-    success_url: `${origin}/payment/success`,
+    success_url: `${origin}/payment/success?session_id={CHECKOUT_SESSION_ID}`,
     cancel_url: `${origin}/payment/cancel`,
   });
 

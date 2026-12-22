@@ -53,6 +53,31 @@ npm run dev
 The API runs on `http://localhost:5000` by default. `npm start` runs it without
 the watcher.
 
+### Demo seed data
+
+`npm run seed` creates (or refreshes) demo data tagged with
+`seedSource: "handigo-seed"`:
+
+- Admin, 3 customers and 3 technicians (password for all demo accounts:
+  `SeedUser123`; emails are printed by the script and documented below).
+- 20 services across all 7 categories: 17 approved and available, 2 pending
+  for the admin review queue and 1 rejected.
+- 15 bookings covering every status (`requested`, `accepted`, `in-progress`,
+  `completed`, `rejected`, `cancelled`), including paid, unpaid and payment
+  history rows spread over the last few months.
+
+The script is safe to run repeatedly. It never deletes real data: seeded
+records are removed and recreated by `seedSource`, and seeded users are
+upserted by email. Only run it against development or demo databases.
+
+Demo accounts created by the script (password for all: `SeedUser123`):
+
+- Admin: `seed.admin@handigo.test`
+- Customers: `seed.customer@handigo.test`, `seed.customer2@handigo.test`,
+  `seed.customer3@handigo.test`
+- Technicians: `seed.tech1@handigo.test`, `seed.tech2@handigo.test`,
+  `seed.tech3@handigo.test`
+
 ## Environment variables
 
 | Variable | Required | Description |
@@ -99,6 +124,7 @@ this verified user, not from request body fields.
 | `POST` | `/bookings/:id/transition` | Technician (own) | Move a booking to its next status. |
 | `POST` | `/bookings` | Admin | Create a booking document directly. |
 | `GET` | `/payments` | Signed in (role-scoped) | List payment receipts: admins see all, customers/technicians see their own. |
+| `GET` | `/payments/session/:sessionId` | Customer (own) | Read the confirmed receipt for a Stripe Checkout Session owned by the caller (used by the payment success page). |
 | `POST` | `/payments/checkout` | Customer | Create a Stripe Checkout Session for a completed booking. |
 | `GET` | `/users` | Admin | List users (safe projection). |
 | `GET` | `/users/lookup` | Public | Look up one user by id/email (safe projection). |
