@@ -60,24 +60,50 @@ the watcher.
 | `MONGODB_CONNECT_URI` | Yes | MongoDB connection string (`MONGODB_URI` also works). |
 | `MONGODB_DB` | No | Database name. Defaults to `Handigo`. |
 | `PORT` | No | Local port. Defaults to `5000`. |
-| `STRIPE_SECRET_KEY` | For payments | Stripe secret key used by the verification endpoint. |
+| `BETTER_AUTH_URL` | For auth | Next.js client base URL (for example `http://localhost:3000`). Used as the JWT issuer/audience and to fetch `{BETTER_AUTH_URL}/api/auth/jwks`. |
+| `BETTER_AUTH_JWKS_URL` | No | Override for the JWKS URL. Defaults to `{BETTER_AUTH_URL}/api/auth/jwks`. |
+| `STRIPE_SECRET_KEY` | For payments | Stripe secret key used to create Checkout Sessions. |
+| `STRIPE_WEBHOOK_SECRET` | For payments | Signing secret for the `POST /api/webhooks/stripe` endpoint. |
 | `CORS_ORIGIN` | No | Comma-separated browser origins. Open by default. |
+
+## Authentication
+
+Protected routes expect the Better Auth JWT issued by the Next.js client:
+
+```http
+Authorization: Bearer <token>
+```
+
+`src/middleware/auth.middleware.js` verifies the signature against the client's
+JWKS, checks the issuer/audience (`BETTER_AUTH_URL`), and attaches
+`req.user = { id, email, name, image, role }`. Ownership is always taken from
+this verified user, not from request body fields.
 
 ## Endpoints
 
-| Method | Path | Description |
-| --- | --- | --- |
-| `GET` | `/` | API status message. |
-| `GET` | `/health` | Lightweight health check. |
-| `GET` | `/service` | List services. Supports `category`, `serviceMode`, `search`, `technicianEmail`, `approvalStatus`, `isAvailable`. |
-| `GET` | `/service/:email` | List services owned by a technician email. |
-| `POST` | `/service` | Create a service in `pending` approval state. |
-| `PATCH` | `/service/:id` | Update a service. |
-| `DELETE` | `/service/:id` | Delete a service. |
-| `GET` | `/bookings` | List bookings, newest first. |
-| `POST` | `/bookings` | Create a booking. |
-| `POST` | `/payments/checkout-verify` | Retrieve a Stripe Checkout Session. |
-| `POST` | `/payments/checkout-veryfy` | Legacy alias for the misspelled original path. |
+| Method | Path | Auth | Description |
+| --- | --- | --- | --- |
+| `GET` | `/` | Public | API status message. |
+| `GET` | `/health` | Public | Lightweight health check. |
+| `GET` | `/service` | Admin | List all services. Supports `category`, `serviceMode`, `search`, `technicianEmail`, `approvalStatus`, `isAvailable`. |
+| `GET` | `/service/approved` | Public | List approved and available services. Supports `q`, `category`, `mode`, `sort` and `limit` (max 50). |
+| `GET` | `/service/public/:id` | Public | Get one approved service. |
+| `GET` | `/service/:email` | Admin / Technician (own) | List services owned by a technician email. |
+| `POST` | `/service` | Technician | Create a service in `pending` approval state. |
+| `PATCH` | `/service/:id` | Admin / Technician (own) | Update a service. |
+| `DELETE` | `/service/:id` | Admin / Technician (own) | Delete a service. |
+| `GET` | `/bookings` | Signed in (role-scoped) | List bookings: admins see all, customers see their own, technicians see their assigned jobs. |
+| `GET` | `/bookings/:id` | Signed in (role-scoped) | Get one booking if it belongs to the caller (admins can read any). |
+| `POST` | `/bookings/request` | Customer | Create a booking request. |
+| `POST` | `/bookings/:id/cancel` | Customer (own) | Cancel a requested booking. |
+| `POST` | `/bookings/:id/transition` | Technician (own) | Move a booking to its next status. |
+| `POST` | `/bookings` | Admin | Create a booking document directly. |
+| `GET` | `/payments` | Signed in (role-scoped) | List payment receipts: admins see all, customers/technicians see their own. |
+| `POST` | `/payments/checkout` | Customer | Create a Stripe Checkout Session for a completed booking. |
+| `GET` | `/users` | Admin | List users (safe projection). |
+| `GET` | `/users/lookup` | Public | Look up one user by id/email (safe projection). |
+| `PATCH` | `/users/:id/role` | Admin | Change a user's role. |
+| `POST` | `/api/webhooks/stripe` | Stripe signature | Stripe webhook; verifies the signature, records the receipt and marks the booking paid. |
 
 Every response uses JSON. Errors follow:
 
@@ -93,12 +119,11 @@ Successful create responses include the new `id` as well as MongoDB's raw
 
 ## Notes
 
-- `req.user` is used when present, but this API does not include an auth
-  middleware yet. Technician ownership is taken from the request body as a
-  fallback. Add JWT/session verification in `src/middleware/` before exposing
-  write endpoints publicly.
-- The Next.js client may read MongoDB directly for customer-scoped lists; this
-  API is the canonical write path for services and the fallback write path for
-  bookings.
+- Protected routes validate the `Authorization: Bearer <token>` Better Auth JWT
+  with `requireAuth`/`requireRole` from `src/middleware/auth.middleware.js`.
+  Ownership for customers and technicians is derived from the verified token.
+- Public reads (`/service/approved`, `/service/public/:id`, `/users/lookup`,
+  health) remain open, as does the Stripe webhook (validated by Stripe's
+  signature).
 - Service writes use the canonical `technicianEmail` field. Read queries still
   accept the older `TechnicianEmail` and `email` shapes.

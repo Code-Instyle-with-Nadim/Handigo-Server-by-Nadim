@@ -162,7 +162,11 @@ export const getServices = asyncHandler(async (req, res) => {
 });
 
 export const getServicesByTechnician = asyncHandler(async (req, res) => {
-  const email = normalizeEmail(req.params.email);
+  const requestedEmail = normalizeEmail(req.params.email);
+  const email =
+    req.user?.role === "admin"
+      ? requestedEmail
+      : normalizeEmail(req.user?.email);
 
   if (!email) {
     throw new ApiError(400, "Technician email is required.");
@@ -231,24 +235,13 @@ export const createService = asyncHandler(async (req, res) => {
     throw new ApiError(400, "basePrice cannot be negative.");
   }
 
-  const technicianEmail = normalizeEmail(
-    req.user?.email ||
-      body.technicianEmail ||
-      body.TechnicianEmail ||
-      body.email
-  );
+  const technicianEmail = normalizeEmail(req.user?.email);
 
   if (!technicianEmail) {
-    throw new ApiError(400, "Technician email is required.");
+    throw new ApiError(400, "Your account is missing an email address.");
   }
 
-  const technicianName =
-    readString(
-      req.user?.name ||
-        body.technicianName ||
-        body.TechnicianName ||
-        body.hostName
-    ) || "Technician";
+  const technicianName = readString(req.user?.name) || "Technician";
 
   const serviceMode = normalizeServiceMode(body.serviceMode) || "Home Visit";
   const now = new Date();
@@ -262,7 +255,7 @@ export const createService = asyncHandler(async (req, res) => {
     estimatedDuration: readString(body.estimatedDuration || body.duration),
     serviceMode,
     serviceArea: readString(body.serviceArea),
-    technicianId: readString(body.technicianId),
+    technicianId: readString(req.user?.id),
     technicianName,
     technicianEmail,
     approvalStatus: "pending",
@@ -292,10 +285,17 @@ export const updateService = asyncHandler(async (req, res) => {
     throw new ApiError(400, "Invalid service details.");
   }
 
-  const ownerFilter = technicianOwnershipFilter({
-    ownerId: readString(req.query.ownerId),
-    ownerEmail: normalizeEmail(req.query.ownerEmail),
-  });
+  const isAdmin = req.user?.role === "admin";
+  const ownerFilter = isAdmin
+    ? null
+    : technicianOwnershipFilter({
+        ownerId: readString(req.user?.id),
+        ownerEmail: normalizeEmail(req.user?.email),
+      });
+
+  if (!isAdmin && !ownerFilter) {
+    throw new ApiError(400, "Technician account details are required.");
+  }
 
   const updates = { ...body };
 
@@ -413,6 +413,21 @@ export const updateService = asyncHandler(async (req, res) => {
     updates.createdAt = toDate(updates.createdAt, new Date());
   }
 
+  if (!isAdmin) {
+    delete updates.technicianId;
+    delete updates.technicianEmail;
+    delete updates.TechnicianEmail;
+    delete updates.technicianName;
+    delete updates.createdAt;
+    delete updates.reviewedAt;
+    delete updates.reviewedBy;
+
+    // Technician edits always go back into the admin review queue.
+    if ("approvalStatus" in updates) {
+      updates.approvalStatus = "pending";
+    }
+  }
+
   updates.updatedAt = new Date();
 
   const filter = ownerFilter
@@ -440,10 +455,17 @@ export const updateService = asyncHandler(async (req, res) => {
 
 export const deleteService = asyncHandler(async (req, res) => {
   const rawId = readRouteId(req.params.id, "service id");
-  const ownerFilter = technicianOwnershipFilter({
-    ownerId: readString(req.query.ownerId),
-    ownerEmail: normalizeEmail(req.query.ownerEmail),
-  });
+  const isAdmin = req.user?.role === "admin";
+  const ownerFilter = isAdmin
+    ? null
+    : technicianOwnershipFilter({
+        ownerId: readString(req.user?.id),
+        ownerEmail: normalizeEmail(req.user?.email),
+      });
+
+  if (!isAdmin && !ownerFilter) {
+    throw new ApiError(400, "Technician account details are required.");
+  }
 
   const filter = ownerFilter
     ? { $and: [buildIdFilter(rawId), ownerFilter] }
@@ -470,6 +492,8 @@ export const deleteService = asyncHandler(async (req, res) => {
 
 export const approvedService = asyncHandler(async (req, res) => {
   const { q, category, mode, sort } = req.query;
+  const requestedLimit = Math.floor(readNumber(req.query.limit, 0));
+  const limit = requestedLimit > 0 ? Math.min(requestedLimit, 50) : 0;
 
   const find = {
     approvalStatus: "approved",
@@ -517,7 +541,13 @@ export const approvedService = asyncHandler(async (req, res) => {
   }
 
   const collection = await getServicesCollection();
-  const services = await collection.find(find).sort(sortOption).toArray();
+  let cursor = collection.find(find).sort(sortOption);
+
+  if (limit > 0) {
+    cursor = cursor.limit(limit);
+  }
+
+  const services = await cursor.toArray();
 
   res.json({
     success: true,

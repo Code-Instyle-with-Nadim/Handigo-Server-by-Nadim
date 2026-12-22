@@ -1,6 +1,7 @@
 import express from "express";
 
 import { env } from "./config/env.js";
+import { stripeWebhookHandler } from "./controllers/payment.controller.js";
 import { corsMiddleware } from "./middleware/cors.middleware.js";
 import {
   errorHandler,
@@ -15,6 +16,15 @@ app.disable("x-powered-by");
 app.set("trust proxy", 1);
 
 app.use(corsMiddleware);
+
+// Webhook route MUST be before express.json() because Stripe signature
+// verification needs the raw request body (Buffer).
+app.post(
+  "/api/webhooks/stripe",
+  express.raw({ type: "application/json" }),
+  stripeWebhookHandler
+);
+
 app.use(express.json({ limit: "1mb" }));
 
 if (env.nodeEnv !== "production") {

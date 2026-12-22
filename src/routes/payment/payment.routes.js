@@ -3,18 +3,20 @@ import { Router } from "express";
 import {
   createBookingCheckout,
   getPayments,
-  verifyBookingCheckout,
-  verifyCheckoutSession,
 } from "../../controllers/payment.controller.js";
+import {
+  requireAuth,
+  requireRole,
+} from "../../middleware/auth.middleware.js";
 
 const router = Router();
 
-router.get("/", getPayments);
-router.post("/checkout", createBookingCheckout);
-router.post("/verify-checkout", verifyBookingCheckout);
-
-// Older clients call `/payments/checkout-verify` (and the original misspelling).
-router.post("/checkout-verify", verifyCheckoutSession);
-router.post("/checkout-veryfy", verifyCheckoutSession);
+router.get("/", requireAuth, getPayments);
+router.post(
+  "/checkout",
+  requireAuth,
+  requireRole("customer"),
+  createBookingCheckout
+);
 
 export default router;

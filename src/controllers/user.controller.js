@@ -102,7 +102,7 @@ export const updateUserRole = asyncHandler(async (req, res) => {
     throw new ApiError(400, "Please choose a valid role.");
   }
 
-  const actorId = readString(body.actorId);
+  const actorId = readString(req.user?.id);
 
   if (actorId && actorId.toLowerCase() === targetId.toLowerCase()) {
     throw new ApiError(400, "You cannot change your own role.");

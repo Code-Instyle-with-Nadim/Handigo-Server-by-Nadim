@@ -1,4 +1,5 @@
 import { getCollection } from "../config/db.js";
+import { env } from "../config/env.js";
 import { getStripe } from "../config/stripe.js";
 import { ApiError } from "../utils/ApiError.js";
 import { asyncHandler } from "../utils/asyncHandler.js";
@@ -106,8 +107,27 @@ function pickStripeTransactionId(session) {
 
 export const getPayments = asyncHandler(async (req, res) => {
   const collection = await getPaymentsCollection();
+  const query =
+    req.user.role === "admin"
+      ? req.query
+      : req.user.role === "technician"
+        ? {
+            ...req.query,
+            technicianId: req.user.id,
+            technicianEmail: req.user.email,
+            customerId: undefined,
+            customerEmail: undefined,
+          }
+        : {
+            ...req.query,
+            customerId: req.user.id,
+            customerEmail: req.user.email,
+            technicianId: undefined,
+            technicianEmail: undefined,
+          };
+
   const payments = await collection
-    .find(buildPaymentFilter(req.query))
+    .find(buildPaymentFilter(query))
     .sort({ paidAt: -1, createdAt: -1, _id: -1 })
     .toArray();
 
@@ -127,8 +147,8 @@ export const createBookingCheckout = asyncHandler(async (req, res) => {
   }
 
   const bookingId = readString(body.bookingId);
-  const customerId = readString(body.customerId);
-  const customerEmail = normalizeEmail(body.customerEmail);
+  const customerId = readString(req.user.id);
+  const customerEmail = normalizeEmail(req.user.email);
   const origin = readString(body.origin).replace(/\/+$/, "");
 
   if (!bookingId) {
@@ -206,8 +226,8 @@ export const createBookingCheckout = asyncHandler(async (req, res) => {
         },
       },
     ],
-    success_url: `${origin}/api/payments/verify?session_id={CHECKOUT_SESSION_ID}`,
-    cancel_url: `${origin}/dashboard/customer/bookings?payment=cancelled`,
+    success_url: `${origin}/payment/success`,
+    cancel_url: `${origin}/payment/cancel`,
   });
 
   if (!session.url) {
@@ -224,71 +244,45 @@ export const createBookingCheckout = asyncHandler(async (req, res) => {
 });
 
 /**
- * Verify a Stripe Checkout session server-side and, when the paid amount
- * matches the booking, upsert the receipt and mark the booking as paid.
+ * Fulfil a paid Stripe Checkout session: store the receipt in `payments` and
+ * mark the related booking as paid. This is safe to call more than once.
  */
-export const verifyBookingCheckout = asyncHandler(async (req, res) => {
-  const body = req.body;
+async function fulfillCheckoutSession(session) {
+  const bookingId =
+    readString(session.metadata?.bookingId) ||
+    readString(session.client_reference_id);
 
-  if (!isPlainObject(body)) {
-    throw new ApiError(400, "Invalid verification details.");
-  }
-
-  const sessionId = readString(body.sessionId);
-  const customerId = readString(body.customerId);
-  const customerEmail = normalizeEmail(body.customerEmail);
-
-  if (!sessionId) {
-    throw new ApiError(400, "sessionId is required.");
-  }
-
-  const ownerFilter = getCustomerOwnershipFilter(customerId, customerEmail);
-
-  if (!ownerFilter) {
-    throw new ApiError(400, "Customer account details are required.");
-  }
-
-  const stripe = getStripe();
-  const checkout = await stripe.checkout.sessions.retrieve(sessionId);
-
-  if (checkout.payment_status !== "paid") {
-    res.json({
-      success: true,
-      status: "cancelled",
+  if (!bookingId) {
+    console.error("Stripe webhook: payment session is missing a booking id", {
+      sessionId: session.id,
     });
     return;
   }
 
-  const bookingId =
-    readString(checkout.metadata?.bookingId) ||
-    readString(checkout.client_reference_id);
-
-  if (!bookingId) {
-    throw new ApiError(400, "Payment session is missing a booking reference.");
-  }
-
   const bookingsCollection = await getCollection("bookings");
-  const booking = await bookingsCollection.findOne({
-    $and: [buildIdFilter(bookingId), ownerFilter],
-  });
+  const booking = await bookingsCollection.findOne(buildIdFilter(bookingId));
 
   if (!booking) {
-    throw new ApiError(404, "That booking could not be found on your account.");
+    console.error("Stripe webhook: booking not found", {
+      bookingId,
+      sessionId: session.id,
+    });
+    return;
   }
 
   const storedBookingId = String(booking._id);
 
   if (booking.paymentStatus === "paid") {
-    res.json({
-      success: true,
-      status: "already-paid",
-      bookingId: storedBookingId,
-    });
     return;
   }
 
   if (booking.status !== "completed") {
-    throw new ApiError(409, "This booking is not ready for payment yet.");
+    console.error("Stripe webhook: booking is not completed", {
+      bookingId: storedBookingId,
+      status: booking.status,
+      sessionId: session.id,
+    });
+    return;
   }
 
   const finalAmount = Number(booking.finalAmount);
@@ -299,15 +293,21 @@ export const verifyBookingCheckout = asyncHandler(async (req, res) => {
       : Number.isFinite(basePrice) && basePrice > 0
         ? basePrice
         : 0;
-  const paidAmount = (checkout.amount_total ?? 0) / 100;
+  const paidAmount = (session.amount_total ?? 0) / 100;
 
-  if (expectedAmount <= 0 || Math.abs(paidAmount - expectedAmount) > 0.01) {
-    console.error("Stripe amount mismatch for booking", storedBookingId, {
+  if (
+    readString(session.currency).toLowerCase() !== "usd" ||
+    expectedAmount <= 0 ||
+    Math.abs(paidAmount - expectedAmount) > 0.01
+  ) {
+    console.error("Stripe webhook: amount mismatch for booking", {
+      bookingId: storedBookingId,
       expectedAmount,
       paidAmount,
+      currency: session.currency,
+      sessionId: session.id,
     });
-
-    throw new ApiError(400, "The paid amount does not match this booking.");
+    return;
   }
 
   const paidAt = new Date();
@@ -318,10 +318,13 @@ export const verifyBookingCheckout = asyncHandler(async (req, res) => {
     {
       $setOnInsert: {
         bookingId: storedBookingId,
-        customerId: readString(booking.customerId) || customerId,
+        customerId:
+          readString(booking.customerId) ||
+          readString(session.metadata?.customerId),
         customerName: readString(booking.customerName) || "Customer",
         customerEmail:
-          normalizeEmail(booking.customerEmail) || customerEmail,
+          normalizeEmail(booking.customerEmail) ||
+          normalizeEmail(session.customer_email),
         technicianId: readString(booking.technicianId),
         technicianName:
           readString(booking.technicianName) || "HandiGo! technician",
@@ -329,8 +332,8 @@ export const verifyBookingCheckout = asyncHandler(async (req, res) => {
         serviceId: readString(booking.serviceId),
         serviceTitle: readString(booking.serviceTitle) || "Service",
         amount: expectedAmount,
-        transactionId: pickStripeTransactionId(checkout),
-        stripeSessionId: checkout.id,
+        transactionId: pickStripeTransactionId(session),
+        stripeSessionId: session.id,
         paidAt,
         createdAt: paidAt,
       },
@@ -344,29 +347,56 @@ export const verifyBookingCheckout = asyncHandler(async (req, res) => {
       updatedAt: paidAt,
     },
   });
-
-  res.json({
-    success: true,
-    status: "success",
-    bookingId: storedBookingId,
-  });
-});
+}
 
 /**
- * Retrieve a Stripe Checkout Session so the client can verify a payment.
- * Kept for backwards compatibility with older client builds.
+ * Stripe webhook endpoint. Stripe calls this server-to-server after checkout,
+ * so payment confirmation no longer depends on the customer's browser
+ * returning to a redirect URL.
  */
-export const verifyCheckoutSession = asyncHandler(async (req, res) => {
-  const sessionId = readString(req.body?.sessionId);
+export const stripeWebhookHandler = asyncHandler(async (req, res) => {
+  const signature = req.headers["stripe-signature"];
 
-  if (!sessionId) {
-    throw new ApiError(400, "sessionId is required.");
+  if (typeof signature !== "string" || !signature) {
+    throw new ApiError(400, "Missing Stripe signature.");
   }
 
-  const session = await getStripe().checkout.sessions.retrieve(sessionId);
+  if (!Buffer.isBuffer(req.body)) {
+    throw new ApiError(400, "Stripe webhook requires a raw request body.");
+  }
 
-  res.json({
-    success: true,
-    session,
-  });
+  if (!env.stripeWebhookSecret) {
+    throw new ApiError(503, "Stripe webhook is not configured on the server.");
+  }
+
+  const stripe = getStripe();
+  let event;
+
+  try {
+    event = stripe.webhooks.constructEvent(
+      req.body,
+      signature,
+      env.stripeWebhookSecret
+    );
+  } catch (error) {
+    console.error(
+      "Stripe webhook signature verification failed",
+      error instanceof Error ? error.message : error
+    );
+
+    throw new ApiError(400, "Invalid Stripe webhook signature.");
+  }
+
+  if (
+    event.type === "checkout.session.completed" ||
+    event.type === "checkout.session.async_payment_succeeded"
+  ) {
+    const session = event.data.object;
+
+    if (session.payment_status === "paid") {
+      await fulfillCheckoutSession(session);
+    }
+  }
+
+  res.json({ received: true });
 });

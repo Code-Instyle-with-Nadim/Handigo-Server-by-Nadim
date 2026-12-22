@@ -183,8 +183,27 @@ export const getBookings = asyncHandler(async (req, res) => {
       ? { createdAt: 1, _id: 1 }
       : { createdAt: -1, _id: -1 };
 
+  const query =
+    req.user.role === "admin"
+      ? req.query
+      : req.user.role === "technician"
+        ? {
+            ...req.query,
+            technicianId: req.user.id,
+            technicianEmail: req.user.email,
+            customerId: undefined,
+            customerEmail: undefined,
+          }
+        : {
+            ...req.query,
+            customerId: req.user.id,
+            customerEmail: req.user.email,
+            technicianId: undefined,
+            technicianEmail: undefined,
+          };
+
   const bookings = await collection
-    .find(buildBookingFilter(req.query))
+    .find(buildBookingFilter(query))
     .sort(sort)
     .toArray();
 
@@ -193,25 +212,26 @@ export const getBookings = asyncHandler(async (req, res) => {
 
 export const getBookingById = asyncHandler(async (req, res) => {
   const id = readRouteId(req.params.id, "booking id");
-  const query = req.query;
   const conditions = [buildIdFilter(id)];
 
-  const customerFilter = customerOwnershipFilter(
-    readString(query.customerId),
-    normalizeEmail(query.customerEmail)
-  );
+  if (req.user.role === "customer") {
+    const ownerFilter = customerOwnershipFilter(
+      req.user.id,
+      req.user.email
+    );
 
-  if (customerFilter) {
-    conditions.push(customerFilter);
-  }
+    if (ownerFilter) {
+      conditions.push(ownerFilter);
+    }
+  } else if (req.user.role === "technician") {
+    const ownerFilter = technicianOwnershipFilter(
+      req.user.id,
+      req.user.email
+    );
 
-  const technicianFilter = technicianOwnershipFilter(
-    readString(query.technicianId),
-    normalizeEmail(query.technicianEmail)
-  );
-
-  if (technicianFilter) {
-    conditions.push(technicianFilter);
+    if (ownerFilter) {
+      conditions.push(ownerFilter);
+    }
   }
 
   const collection = await getBookingsCollection();
@@ -236,9 +256,9 @@ export const createBookingRequest = asyncHandler(async (req, res) => {
   }
 
   const serviceId = readString(body.serviceId);
-  const customerId = readString(body.customerId);
-  const customerEmail = normalizeEmail(body.customerEmail);
-  const customerName = readString(body.customerName) || "Customer";
+  const customerId = readString(req.user.id);
+  const customerEmail = normalizeEmail(req.user.email);
+  const customerName = readString(req.user.name) || "Customer";
   const phone = readString(body.phone);
   const address = readString(body.address);
   const preferredDate = readString(body.preferredDate);
@@ -382,9 +402,8 @@ export const createBookingRequest = asyncHandler(async (req, res) => {
 
 export const cancelBookingRequest = asyncHandler(async (req, res) => {
   const id = readRouteId(req.params.id, "booking id");
-  const body = isPlainObject(req.body) ? req.body : {};
-  const customerId = readString(body.customerId);
-  const customerEmail = normalizeEmail(body.customerEmail);
+  const customerId = readString(req.user.id);
+  const customerEmail = normalizeEmail(req.user.email);
   const ownerFilter = customerOwnershipFilter(customerId, customerEmail);
 
   if (!ownerFilter) {
@@ -426,8 +445,8 @@ export const transitionBooking = asyncHandler(async (req, res) => {
     throw new ApiError(400, "Invalid booking update.");
   }
 
-  const technicianId = readString(body.technicianId);
-  const technicianEmail = normalizeEmail(body.technicianEmail);
+  const technicianId = readString(req.user.id);
+  const technicianEmail = normalizeEmail(req.user.email);
   const ownerFilter = technicianOwnershipFilter(technicianId, technicianEmail);
 
   if (!ownerFilter) {
