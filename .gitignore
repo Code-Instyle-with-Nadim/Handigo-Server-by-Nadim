@@ -1,3 +1,6 @@
 node_modules
-.env
 .vercel
+
+# Environment files: commit only the placeholder template.
+.env*
+!.env.example
